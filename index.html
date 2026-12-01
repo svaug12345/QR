@@ -182,6 +182,31 @@ ul.history button:focus-visible { outline: 2px solid var(--accent); }
 .h-text { font-family: var(--f-mono); font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .h-time { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+/* v1.2 — Mode « Sélectionner » : une case à cocher devant chaque ligne,
+   et une barre d'actions (Tout / Supprimer / Annuler) au-dessus de la liste. */
+.hist-actions { display: flex; gap: 6px; }
+ul.history.selecting button { grid-template-columns: auto 1fr auto; }
+.h-check {
+  width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--line);
+  display: grid; place-items: center; align-self: center; flex: none;
+  transition: background .15s, border-color .15s;
+}
+/* Case cochée : fond bleu + coche blanche dessinée en CSS (pas d'image) */
+li.picked .h-check { background: var(--accent); border-color: var(--accent); }
+li.picked .h-check::after {
+  content: ""; width: 6px; height: 11px; margin-top: -2px;
+  border: solid var(--accent-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+li.picked { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.selbar {
+  display: flex; align-items: center; gap: 8px; margin: 8px 0 4px;
+  font-size: .85rem; color: var(--muted);
+}
+.selbar .count { flex: 1; white-space: nowrap; }
+.selbar button { padding: 6px 12px; font-size: .85rem; border-radius: 10px; }
+.selbar button.danger { background: var(--warn); color: #fff; border-color: transparent; }
+.selbar button:disabled { opacity: .45; cursor: default; transform: none; }
+
 /* ---------- Pied de page (v1.1) ---------- */
 .foot {
   display: flex; justify-content: space-between; align-items: center;
@@ -335,7 +360,18 @@ ul.history button:focus-visible { outline: 2px solid var(--accent); }
   <section>
     <div class="hist-head">
       <h2>Historique</h2>
-      <button id="clear" type="button">Effacer</button>
+      <!-- v1.2 : « Sélectionner » pour supprimer seulement certaines lignes -->
+      <div class="hist-actions">
+        <button id="select" type="button">Sélectionner</button>
+        <button id="clear" type="button">Tout effacer</button>
+      </div>
+    </div>
+    <!-- Barre visible uniquement en mode sélection -->
+    <div class="selbar" id="selbar" hidden>
+      <span class="count" id="selCount">0 sélectionné</span>
+      <button id="selAll" type="button">Tout</button>
+      <button id="selDelete" type="button" class="danger" disabled>Supprimer</button>
+      <button id="selCancel" type="button">Annuler</button>
     </div>
     <ul class="history" id="history"></ul>
   </section>
@@ -364,7 +400,7 @@ const $ = (id) => document.getElementById(id);
 
 // Numéro de version affiché en bas de l'appli.
 // À augmenter à chaque mise à jour (et à garder identique au « versionName » du Play Store).
-const APP_VERSION = "1.1";
+const APP_VERSION = "1.2";   // v1.2 : supprimer seulement une partie de l'historique
 const vf = $("vf"), stage = $("stage"), overlay = $("overlay"), idle = $("idle"), statusEl = $("status");
 const octx = overlay.getContext("2d");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1036,17 +1072,54 @@ function addToHistory(text) {
   renderHistory();
 }
 
+/* --- v1.2 : mode sélection -------------------------------------------------
+   On repère chaque ligne par son heure de scan (h.t) : elle est unique,
+   car une même valeur scannée deux fois remplace l'ancienne ligne. */
+let selecting = false;          // true = on coche des lignes au lieu de les ouvrir
+const picked = new Set();       // heures (h.t) des lignes cochées
+
+function setSelecting(on) {
+  selecting = on;
+  picked.clear();
+  $("selbar").hidden = !on;
+  $("select").hidden = on;      // les boutons du haut s'effacent pendant la sélection
+  $("clear").hidden = on;
+  renderHistory();
+}
+
+// Met à jour « N sélectionné(s) » et active/désactive le bouton Supprimer
+function updateSelbar() {
+  const n = picked.size;
+  $("selCount").textContent = n + (n > 1 ? " sélectionnés" : " sélectionné");
+  $("selDelete").disabled = n === 0;
+  $("selDelete").textContent = n ? `Supprimer (${n})` : "Supprimer";
+  $("selAll").textContent = n === history.length ? "Aucun" : "Tout";
+}
+
 function renderHistory() {
   const ul = $("history");
   ul.innerHTML = "";
+  ul.classList.toggle("selecting", selecting);
+  // Rien à gérer quand l'historique est vide
+  $("select").disabled = $("clear").disabled = !history.length;
   if (!history.length) {
     ul.innerHTML = '<li style="padding:12px 2px;color:var(--muted)">Rien pour l’instant.</li>';
+    if (selecting) setSelecting(false);
     return;
   }
   for (const h of history) {
     const li = document.createElement("li");
     const b = document.createElement("button");
     const t = new Date(h.t);
+    // En mode sélection : une case devant le texte, et le bouton devient une case à cocher
+    if (selecting) {
+      const box = document.createElement("span");
+      box.className = "h-check";
+      b.appendChild(box);
+      b.setAttribute("role", "checkbox");
+      b.setAttribute("aria-checked", picked.has(h.t));
+      li.classList.toggle("picked", picked.has(h.t));
+    }
     const span = document.createElement("span");
     span.className = "h-text";
     span.textContent = h.text;                    // textContent : pas d'injection HTML possible
@@ -1055,13 +1128,46 @@ function renderHistory() {
     time.textContent = t.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) + " " +
                        t.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
     b.append(span, time);
-    b.addEventListener("click", () => { showResult(h.text); setStatus(""); });
+    b.addEventListener("click", () => {
+      if (!selecting) { showResult(h.text); setStatus(""); return; }  // comportement normal
+      // Mode sélection : on coche / décoche la ligne
+      picked.has(h.t) ? picked.delete(h.t) : picked.add(h.t);
+      li.classList.toggle("picked", picked.has(h.t));
+      b.setAttribute("aria-checked", picked.has(h.t));
+      updateSelbar();
+    });
     li.appendChild(b);
     ul.appendChild(li);
   }
+  if (selecting) updateSelbar();
 }
 
-$("clear").addEventListener("click", () => { history = []; saveHistory(history); renderHistory(); });
+// « Sélectionner » : passe en mode cases à cocher
+$("select").addEventListener("click", () => setSelecting(true));
+$("selCancel").addEventListener("click", () => setSelecting(false));
+
+// « Tout » / « Aucun » : coche ou décoche toutes les lignes d'un coup
+$("selAll").addEventListener("click", () => {
+  if (picked.size === history.length) picked.clear();
+  else history.forEach((h) => picked.add(h.t));
+  renderHistory();
+});
+
+// « Supprimer (N) » : retire seulement les lignes cochées, après confirmation
+$("selDelete").addEventListener("click", () => {
+  const n = picked.size;
+  if (!n || !confirm(n > 1 ? `Supprimer ces ${n} lignes de l'historique ?` : "Supprimer cette ligne de l'historique ?")) return;
+  history = history.filter((h) => !picked.has(h.t));
+  saveHistory(history);
+  setSelecting(false);
+  setStatus(n > 1 ? `${n} lignes supprimées.` : "1 ligne supprimée.");
+});
+
+// « Tout effacer » : vide tout l'historique (avec confirmation depuis la v1.2)
+$("clear").addEventListener("click", () => {
+  if (!confirm("Effacer tout l'historique ?")) return;
+  history = []; saveHistory(history); renderHistory();
+});
 
 renderHistory();
 
